@@ -1,9 +1,11 @@
-import { useState, useRef, useMemo, useCallback } from 'react';
+import { useState, useRef, useMemo, useCallback, useEffect } from 'react';
 import html2canvas from 'html2canvas';
+import centerOfMass from '@turf/center-of-mass';
 import { Globe, Mountain, Compass, X } from 'lucide-react';
 import Sidebar from './components/Sidebar';
 import MapCanvas from './components/MapCanvas';
 import CornerCard from './components/CornerCard';
+import WeatherHud from './components/WeatherHud';
 import { BRAND_COLORS, COUNTY_PRESETS } from './config/counties';
 import {
   detectInputType,
@@ -18,6 +20,10 @@ import {
   sanitizeFilename,
   triggerDownload,
 } from './services/fileService';
+import {
+  fetchLiveWeatherForLocation,
+  fetchStationObservation,
+} from './services/weatherService';
 
 const STORAGE_KEY_URLS = 'rc_burn_map_custom_gis_urls';
 
@@ -60,10 +66,85 @@ export default function App() {
   });
   const [isExportingPng, setIsExportingPng] = useState(false);
 
+  // Live Local Weather Station HUD State
+  const [weatherTarget, setWeatherTarget] = useState({
+    lat: COUNTY_PRESETS[0].defaultCenter[0],
+    lng: COUNTY_PRESETS[0].defaultCenter[1],
+  });
+  const [weatherData, setWeatherData] = useState(null);
+  const [selectedStationId, setSelectedStationId] = useState(null);
+  const [isLoadingWeather, setIsLoadingWeather] = useState(false);
+  const [weatherError, setWeatherError] = useState(null);
+  const [includeWeatherInExport, setIncludeWeatherInExport] = useState(false);
+
   const currentCounty = useMemo(
     () => COUNTY_PRESETS.find((c) => c.id === selectedCountyId) || COUNTY_PRESETS[0],
     [selectedCountyId]
   );
+
+  // Fetch live station weather whenever target coordinates change (and auto-refresh every 5 min)
+  const loadWeather = useCallback(
+    async (lat, lng, preferredId = null) => {
+      setIsLoadingWeather(true);
+      setWeatherError(null);
+      try {
+        const result = await fetchLiveWeatherForLocation(lat, lng, preferredId);
+        setWeatherData(result);
+        setSelectedStationId(result.observation?.stationId || null);
+      } catch (err) {
+        setWeatherError(err.message || 'Could not load live weather station data.');
+      } finally {
+        setIsLoadingWeather(false);
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    loadWeather(weatherTarget.lat, weatherTarget.lng, null);
+    const interval = setInterval(() => {
+      loadWeather(weatherTarget.lat, weatherTarget.lng, selectedStationId);
+    }, 5 * 60 * 1000);
+    return () => clearInterval(interval);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [weatherTarget.lat, weatherTarget.lng]);
+
+  // Automatically sync weather target to parcel centroid when a new parcel loads
+  useEffect(() => {
+    if (!parcel?.feature) return;
+    try {
+      const center = centerOfMass(parcel.feature);
+      const [lng, lat] = center.geometry.coordinates;
+      if (Number.isFinite(lat) && Number.isFinite(lng)) {
+        setWeatherTarget({ lat, lng });
+      }
+    } catch {
+      // Ignore centroid error
+    }
+  }, [parcel]);
+
+  const handleSelectWeatherStation = async (stationId) => {
+    setSelectedStationId(stationId);
+    const st = weatherData?.stations?.find((s) => s.id === stationId);
+    if (!st) return;
+    setIsLoadingWeather(true);
+    setWeatherError(null);
+    try {
+      const obs = await fetchStationObservation(st);
+      setWeatherData((prev) => (prev ? { ...prev, observation: obs } : prev));
+    } catch (err) {
+      setWeatherError(`Station ${stationId} unavailable (${err.message})`);
+    } finally {
+      setIsLoadingWeather(false);
+    }
+  };
+
+  const handleSyncWeatherToMapCenter = () => {
+    const map = mapCanvasRef.current?.getMap();
+    if (!map) return;
+    const c = map.getCenter();
+    setWeatherTarget({ lat: c.lat, lng: c.lng });
+  };
 
   const gisUrl =
     savedGisUrls[selectedCountyId] !== undefined
@@ -94,12 +175,18 @@ export default function App() {
   const handleCountyChange = (newCountyId) => {
     setSelectedCountyId(newCountyId);
     const county = COUNTY_PRESETS.find((c) => c.id === newCountyId);
-    if (county && mapCanvasRef.current) {
-      mapCanvasRef.current.flyTo(
-        county.defaultCenter[0],
-        county.defaultCenter[1],
-        county.defaultZoom
-      );
+    if (county) {
+      setWeatherTarget({
+        lat: county.defaultCenter[0],
+        lng: county.defaultCenter[1],
+      });
+      if (mapCanvasRef.current) {
+        mapCanvasRef.current.flyTo(
+          county.defaultCenter[0],
+          county.defaultCenter[1],
+          county.defaultZoom
+        );
+      }
     }
   };
 
@@ -493,6 +580,19 @@ export default function App() {
             </button>
           </div>
         )}
+
+        {/* Live Local Weather Station HUD (bottom-left) */}
+        <WeatherHud
+          weatherData={weatherData}
+          isLoading={isLoadingWeather}
+          error={weatherError}
+          selectedStationId={selectedStationId}
+          onSelectStation={handleSelectWeatherStation}
+          onRefresh={() => loadWeather(weatherTarget.lat, weatherTarget.lng, selectedStationId)}
+          onSyncToMapCenter={handleSyncWeatherToMapCenter}
+          includeInExport={includeWeatherInExport}
+          onToggleIncludeInExport={setIncludeWeatherInExport}
+        />
 
         {/* Printable Agency-Ready Corner Card */}
         <CornerCard
