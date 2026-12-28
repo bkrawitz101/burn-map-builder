@@ -132,6 +132,9 @@ export async function fetchNearbyStations(lat, lng) {
     };
   });
 
+  // Strictly sort by Haversine distance so the physically closest station is always first
+  stations.sort((a, b) => a.distanceMiles - b.distanceMiles);
+
   return { relativeLocation, stations };
 }
 

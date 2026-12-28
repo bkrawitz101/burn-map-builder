@@ -223,6 +223,7 @@ export default function App() {
       } else {
         const geo = await geocodeAddress(trimmed, currentCounty);
         setGeocodedPoint(geo);
+        setWeatherTarget({ lat: geo.lat, lng: geo.lng });
 
         try {
           const result = await queryParcelByPoint(geo.lat, geo.lng, {
