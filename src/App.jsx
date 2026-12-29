@@ -6,7 +6,10 @@ import Sidebar from './components/Sidebar';
 import MapCanvas from './components/MapCanvas';
 import CornerCard from './components/CornerCard';
 import WeatherHud from './components/WeatherHud';
+import BurnPlanModal from './components/BurnPlanModal';
 import { BRAND_COLORS, COUNTY_PRESETS } from './config/counties';
+import { createDefaultBurnPlan, formatToDMM } from './config/burnPlanDefaults';
+import { openBurnPlanPrintView, downloadBurnPlanWordDoc } from './services/burnPlanExport';
 import {
   detectInputType,
   queryParcelByApn,
@@ -65,6 +68,12 @@ export default function App() {
     widthPx: 96,
   });
   const [isExportingPng, setIsExportingPng] = useState(false);
+
+  // Burn Plan Document State
+  const [isBurnPlanOpen, setIsBurnPlanOpen] = useState(false);
+  const [burnPlan, setBurnPlan] = useState(() => createDefaultBurnPlan(COUNTY_PRESETS[0].id));
+  const [burnPlanMapPreview, setBurnPlanMapPreview] = useState(null);
+  const [isCapturingPlanMap, setIsCapturingPlanMap] = useState(false);
 
   // Live Local Weather Station HUD State
   const [weatherTarget, setWeatherTarget] = useState({
@@ -269,6 +278,12 @@ export default function App() {
           setParcelBorderColor(parsed.metadata.parcelBorderColor);
         if (typeof parsed.metadata?.redactionMode === 'boolean')
           setRedactionMode(parsed.metadata.redactionMode);
+        if (parsed.metadata?.burnPlan) {
+          setBurnPlan({
+            ...createDefaultBurnPlan(parsed.metadata?.countyId || selectedCountyId),
+            ...parsed.metadata.burnPlan,
+          });
+        }
         setPropertyName(parsed.metadata?.propertyName || '');
         setParcel(parsed.parcel);
         setTreatmentUnits(parsed.treatmentUnits || []);
@@ -394,16 +409,13 @@ export default function App() {
     [activeUnits]
   );
 
-  // Export Map as High-Res Print-Ready PNG
-  const handleExportPng = async () => {
-    if (!mapStageRef.current) return;
+  // Capture current map canvas as a high-res PNG DataURL (shared by PNG Export & Burn Plan Pg 7)
+  const captureMapDataUrl = useCallback(async () => {
+    if (!mapStageRef.current) return null;
     setIsExportingPng(true);
     setDrawMode(null);
-
     try {
-      // Wait a tick for React to hide interactive controls & render static export card text
       await new Promise((r) => setTimeout(r, 150));
-
       const canvas = await html2canvas(mapStageRef.current, {
         useCORS: true,
         allowTaint: false,
@@ -414,8 +426,17 @@ export default function App() {
           el.classList?.contains('no-export') ||
           el.classList?.contains('leaflet-control-container'),
       });
+      return canvas.toDataURL('image/png');
+    } finally {
+      setIsExportingPng(false);
+    }
+  }, []);
 
-      const dataUrl = canvas.toDataURL('image/png');
+  // Export Map as High-Res Print-Ready PNG
+  const handleExportPng = async () => {
+    try {
+      const dataUrl = await captureMapDataUrl();
+      if (!dataUrl) return;
       const slug = sanitizeFilename(propertyName || parcel?.apn || 'burn-map');
       const suffix = redactionMode ? '-agency-redacted' : '';
       triggerDownload(dataUrl, `${slug}${suffix}.png`);
@@ -429,9 +450,99 @@ export default function App() {
         type: 'error',
         text: `PNG export failed: ${err.message}. Note: some third-party tile servers restrict canvas export; Esri World Imagery & USGS Topo support CORS.`,
       });
-    } finally {
-      setIsExportingPng(false);
     }
+  };
+
+  // Sync map parcel, centroid coordinates (DMM), and active treatment acres into the Burn Plan
+  const syncBurnPlanFromMap = useCallback(
+    (overwriteExisting = true) => {
+      let lat = weatherTarget.lat;
+      let lng = weatherTarget.lng;
+      const targetFeature = activeUnits[0]?.feature || parcel?.feature;
+      if (targetFeature) {
+        try {
+          const c = centerOfMass(targetFeature);
+          lng = c.geometry.coordinates[0];
+          lat = c.geometry.coordinates[1];
+        } catch {
+          // keep fallback
+        }
+      }
+
+      const locString = parcel
+        ? `${parcel.address}${parcel.apn && parcel.apn !== 'Manual Parcel' ? ` (APN ${parcel.apn})` : ''}`
+        : '';
+      const computedSize =
+        totalActiveAcres > 0
+          ? totalActiveAcres.toFixed(2)
+          : parcel?.grossAcres > 0
+          ? parcel.grossAcres.toFixed(2)
+          : '';
+
+      setBurnPlan((prev) => ({
+        ...prev,
+        projectTitle:
+          overwriteExisting || !prev.projectTitle
+            ? propertyName || prev.projectTitle
+            : prev.projectTitle,
+        locationDescription:
+          overwriteExisting || !prev.locationDescription
+            ? locString || prev.locationDescription
+            : prev.locationDescription,
+        latitude:
+          overwriteExisting || !prev.latitude ? formatToDMM(lat, true) : prev.latitude,
+        longitude:
+          overwriteExisting || !prev.longitude ? formatToDMM(lng, false) : prev.longitude,
+        unitSizeAcres:
+          overwriteExisting || !prev.unitSizeAcres
+            ? computedSize || prev.unitSizeAcres
+            : prev.unitSizeAcres,
+      }));
+    },
+    [activeUnits, parcel, propertyName, totalActiveAcres, weatherTarget.lat, weatherTarget.lng]
+  );
+
+  const handleCapturePlanMap = useCallback(async () => {
+    setIsCapturingPlanMap(true);
+    try {
+      const dataUrl = await captureMapDataUrl();
+      if (dataUrl) setBurnPlanMapPreview(dataUrl);
+    } catch {
+      // Ignore CORS error gracefully
+    } finally {
+      setIsCapturingPlanMap(false);
+    }
+  }, [captureMapDataUrl]);
+
+  const handleOpenBurnPlan = async () => {
+    syncBurnPlanFromMap(false);
+    // Capture map BEFORE modal overlay covers the canvas
+    await handleCapturePlanMap();
+    setIsBurnPlanOpen(true);
+  };
+
+  const handlePrintBurnPlanPdf = () => {
+    try {
+      openBurnPlanPrintView(burnPlan, {
+        mapImageDataUrl: burnPlanMapPreview,
+        parcel,
+        treatmentUnits,
+      });
+    } catch (err) {
+      setStatusMessage({ type: 'error', text: err.message });
+    }
+  };
+
+  const handleDownloadBurnPlanWord = () => {
+    downloadBurnPlanWordDoc(burnPlan, {
+      mapImageDataUrl: burnPlanMapPreview,
+      parcel,
+      treatmentUnits,
+    });
+    setStatusMessage({
+      type: 'success',
+      text: 'Downloaded California Standardized Prescribed Fire Plan (.doc).',
+    });
   };
 
   // Export Project JSON/GeoJSON
@@ -446,10 +557,11 @@ export default function App() {
       countyId: selectedCountyId,
       gisUrl,
       baseLayer,
+      burnPlan,
     });
     setStatusMessage({
       type: 'success',
-      text: 'Saved reloadable Project GeoJSON file.',
+      text: 'Saved reloadable Project GeoJSON file (includes Burn Plan data).',
     });
   };
 
@@ -492,6 +604,7 @@ export default function App() {
         onExportPng={handleExportPng}
         isExportingPng={isExportingPng}
         onExportGeoJson={handleExportGeoJson}
+        onOpenBurnPlan={handleOpenBurnPlan}
         totalActiveAcres={totalActiveAcres}
       />
 
@@ -609,6 +722,26 @@ export default function App() {
           isExporting={isExportingPng}
         />
       </main>
+
+      {/* California Standardized Prescribed Fire Plan Modal */}
+      <BurnPlanModal
+        isOpen={isBurnPlanOpen}
+        onClose={() => setIsBurnPlanOpen(false)}
+        plan={burnPlan}
+        onChangePlan={setBurnPlan}
+        onSyncFromMap={() => syncBurnPlanFromMap(true)}
+        mapPreviewUrl={burnPlanMapPreview}
+        isCapturingMap={isCapturingPlanMap}
+        onCaptureMap={async () => {
+          setIsBurnPlanOpen(false);
+          await handleCapturePlanMap();
+          setIsBurnPlanOpen(true);
+        }}
+        onPrintPdf={handlePrintBurnPlanPdf}
+        onDownloadWord={handleDownloadBurnPlanWord}
+        parcel={parcel}
+        treatmentUnits={treatmentUnits}
+      />
     </div>
   );
 }

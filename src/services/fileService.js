@@ -1,4 +1,4 @@
-import { computeFeatureAcres, normalizeParcelFeature } from './gisService';
+import { computeFeatureAcres, normalizeParcelFeature } from './gisService.js';
 
 /**
  * Parse a KML string into a GeoJSON FeatureCollection (Polygon / MultiPolygon / Point).
@@ -195,6 +195,7 @@ export function downloadProjectGeoJson({
   countyId,
   gisUrl,
   baseLayer,
+  burnPlan,
 }) {
   const features = [];
 
@@ -268,6 +269,7 @@ export function downloadProjectGeoJson({
       countyId,
       gisUrl,
       baseLayer,
+      burnPlan: burnPlan || null,
     },
     features,
   };

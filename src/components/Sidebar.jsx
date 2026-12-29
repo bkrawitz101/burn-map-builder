@@ -9,6 +9,7 @@ import {
   ShieldOff,
   Download,
   FileJson,
+  FileText,
   Trash2,
   Crosshair,
   MapPin,
@@ -59,6 +60,7 @@ export default function Sidebar({
   onExportPng,
   isExportingPng,
   onExportGeoJson,
+  onOpenBurnPlan,
   totalActiveAcres,
 }) {
   const [showGisSettings, setShowGisSettings] = useState(false);
@@ -562,13 +564,21 @@ export default function Sidebar({
       </div>
 
       {/* Sticky Footer Export Actions */}
-      <div className="border-t border-[#0A1D37]/12 bg-white p-3.5">
+      <div className="space-y-2 border-t border-[#0A1D37]/12 bg-white p-3.5">
+        <button
+          type="button"
+          onClick={onOpenBurnPlan}
+          className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#0A1D37] px-3 py-2.5 text-[12px] font-bold text-white shadow-sm transition hover:bg-[#132f56]"
+        >
+          <FileText className="h-4 w-4 text-[#F26522]" />
+          Generate Burn Plan (PDF / Word)
+        </button>
         <div className="grid grid-cols-2 gap-2">
           <button
             type="button"
             onClick={onExportPng}
             disabled={isExportingPng}
-            className="flex items-center justify-center gap-1.5 rounded-lg bg-[#F26522] px-3 py-2.5 text-[12px] font-bold text-white shadow-sm transition hover:bg-[#da5719] disabled:opacity-60"
+            className="flex items-center justify-center gap-1.5 rounded-lg bg-[#F26522] px-3 py-2 text-[12px] font-bold text-white shadow-sm transition hover:bg-[#da5719] disabled:opacity-60"
           >
             {isExportingPng ? (
               <Loader2 className="h-4 w-4 animate-spin" />
@@ -580,7 +590,7 @@ export default function Sidebar({
           <button
             type="button"
             onClick={onExportGeoJson}
-            className="flex items-center justify-center gap-1.5 rounded-lg border border-[#0A1D37] bg-white px-3 py-2.5 text-[12px] font-bold text-[#0A1D37] transition hover:bg-[#0A1D37] hover:text-white"
+            className="flex items-center justify-center gap-1.5 rounded-lg border border-[#0A1D37] bg-white px-3 py-2 text-[12px] font-bold text-[#0A1D37] transition hover:bg-[#0A1D37] hover:text-white"
           >
             <FileJson className="h-4 w-4" />
             Save Project JSON
